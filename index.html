@@ -1,0 +1,907 @@
+// ==UserScript==
+// @name         Atlantis Project & Pearl Tracker
+// @namespace    https://atlantis.hackclub.com/
+// @version      2.0
+// @description  Adds a top-right Project & Pearl Tracker overlay with T1/T2/Final detection and auto-sync to Atlantis
+// @match        https://atlantis.hackclub.com/*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addStyle
+// @downloadURL https://update.greasyfork.org/scripts/609826/Atlantis%20Project%20%20Pearl%20Tracker.user.js
+// @updateURL https://update.greasyfork.org/scripts/609826/Atlantis%20Project%20%20Pearl%20Tracker.meta.js
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  const STORAGE_KEY = 'atlantis_vm_projects_v1';
+  const CONFIG_KEY = 'atlantis_vm_pearl_cfg_v1';
+
+  const DEFAULT_CONFIG = {
+    baseEndDate: '2026-11-15',
+    thresholdHours: 5,
+    baseLowRate: 2,
+    baseHighRate: 8,
+    prepRate: 8
+  };
+
+  let projects = JSON.parse(GM_getValue(STORAGE_KEY, '[]'));
+  let calcConfig = { ...DEFAULT_CONFIG, ...JSON.parse(GM_getValue(CONFIG_KEY, '{}')) };
+  let currentView = 'cards';
+
+  function persist() {
+    GM_setValue(STORAGE_KEY, JSON.stringify(projects));
+  }
+
+  function persistConfig() {
+    GM_setValue(CONFIG_KEY, JSON.stringify(calcConfig));
+  }
+
+  GM_addStyle(`
+    #atl-tracker-launcher {
+      position: fixed;
+      top: 14px;
+      right: 16px;
+      z-index: 99998;
+      background: #38bdf8;
+      color: #081221;
+      border: none;
+      border-radius: 9px;
+      padding: 8px 14px;
+      font: 700 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      cursor: pointer;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.15s, transform 0.15s;
+    }
+    #atl-tracker-launcher:hover {
+      background: #0ea5e9;
+      transform: translateY(-1px);
+    }
+    #atl-tracker-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      background: rgba(5, 9, 20, 0.82);
+      backdrop-filter: blur(4px);
+      display: none;
+      overflow-y: auto;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      color: #e2e8f0;
+    }
+    #atl-tracker-backdrop.open {
+      display: block;
+    }
+    #atl-tracker-modal {
+      max-width: 1180px;
+      margin: 0 auto;
+      background: #0b1120;
+      border: 1px solid #263554;
+      border-radius: 16px;
+      padding: 22px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+    }
+    .atl-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 16px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid #263554;
+    }
+    .atl-header h2 {
+      margin: 0;
+      font-size: 1.4rem;
+      color: #fff;
+    }
+    .atl-header p {
+      margin: 2px 0 0;
+      font-size: 0.84rem;
+      color: #94a3b8;
+    }
+    .atl-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    #atl-tracker-modal button,
+    #atl-tracker-modal select,
+    #atl-tracker-modal input,
+    #atl-tracker-modal textarea {
+      font: inherit;
+      color: #e2e8f0;
+      background: #19243e;
+      border: 1px solid #263554;
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 0.84rem;
+    }
+    #atl-tracker-modal button {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    #atl-tracker-modal button:hover {
+      background: #223154;
+    }
+    #atl-tracker-modal button.atl-primary {
+      background: #38bdf8;
+      color: #081221;
+      border-color: #38bdf8;
+    }
+    #atl-tracker-modal button.atl-primary:hover {
+      background: #0ea5e9;
+    }
+    #atl-tracker-modal button.atl-danger {
+      color: #f87171;
+    }
+    .atl-stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .atl-stat {
+      background: #131c31;
+      border: 1px solid #263554;
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .atl-stat.pearl {
+      border-color: rgba(244, 114, 182, 0.45);
+      background: linear-gradient(145deg, #131c31, rgba(244, 114, 182, 0.08));
+    }
+    .atl-stat-lbl {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #94a3b8;
+    }
+    .atl-stat-val {
+      font-size: 1.45rem;
+      font-weight: 800;
+      color: #fff;
+      margin-top: 3px;
+    }
+    .atl-stat-sub {
+      font-size: 0.78rem;
+      color: #94a3b8;
+      margin-top: 2px;
+    }
+    .atl-calc-bar {
+      background: #131c31;
+      border: 1px solid #263554;
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .atl-calc-inputs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .atl-calc-inputs label {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 0.72rem;
+      color: #94a3b8;
+    }
+    .atl-calc-inputs input {
+      width: 96px;
+      padding: 4px 7px;
+    }
+    .atl-calc-inputs input[type="date"] {
+      width: 132px;
+    }
+    .atl-controls {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px;
+      background: #131c31;
+      border: 1px solid #263554;
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 16px;
+    }
+    .atl-controls-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .atl-controls button.active {
+      background: #38bdf8;
+      color: #081221;
+      border-color: #38bdf8;
+    }
+    .atl-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      gap: 14px;
+    }
+    .atl-card {
+      background: #131c31;
+      border: 1px solid #263554;
+      border-radius: 12px;
+      padding: 15px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .atl-card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .atl-card-title {
+      font-weight: 700;
+      font-size: 1rem;
+      color: #fff;
+      text-decoration: none;
+    }
+    .atl-card-title:hover {
+      color: #38bdf8;
+      text-decoration: underline;
+    }
+    .atl-badge {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.73rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .st-not-shipped { background: rgba(148,163,184,0.16); color: #cbd5e1; }
+    .st-t1 { background: rgba(251,191,36,0.16); color: #fbbf24; }
+    .st-t2 { background: rgba(167,139,250,0.18); color: #a78bfa; }
+    .st-final { background: rgba(56,189,248,0.16); color: #38bdf8; }
+    .st-changes { background: rgba(251,146,60,0.16); color: #fb923c; }
+    .st-finalized { background: rgba(52,211,153,0.16); color: #34d399; }
+    .atl-banner {
+      background: #19243e;
+      border: 1px solid #263554;
+      border-radius: 8px;
+      padding: 9px 11px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .atl-card-actions {
+      display: flex;
+      gap: 6px;
+      padding-top: 8px;
+      border-top: 1px solid #263554;
+    }
+    .atl-card-actions select {
+      flex: 1;
+      padding: 5px 7px;
+      font-size: 0.8rem;
+    }
+    .atl-table-wrap {
+      overflow-x: auto;
+      background: #131c31;
+      border: 1px solid #263554;
+      border-radius: 12px;
+    }
+    .atl-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+    .atl-table th, .atl-table td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid #263554;
+    }
+    .atl-table th {
+      background: #19243e;
+      color: #94a3b8;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+    }
+    .atl-editor-box {
+      background: #131c31;
+      border: 1px solid #38bdf8;
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .atl-form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .atl-form-grid label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 0.78rem;
+      color: #94a3b8;
+    }
+    .atl-hidden {
+      display: none !important;
+    }
+  `);
+
+  function esc(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function getMondayKey(dateStr) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    const day = dt.getDay();
+    dt.setDate(dt.getDate() + (day === 0 ? -6 : 1 - day));
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  }
+
+  function computePearlsMap() {
+    const weeks = {};
+    projects.forEach(p => {
+      if (!p.shipDate) return;
+      const wk = getMondayKey(p.shipDate);
+      if (!weeks[wk]) weeks[wk] = [];
+      weeks[wk].push(p);
+    });
+
+    const map = new Map();
+    Object.entries(weeks).forEach(([wk, items]) => {
+      const isPrep = wk > calcConfig.baseEndDate;
+      const totalH = items.reduce((s, x) => s + (Number(x.hours) || 0), 0);
+      const weekPearls = isPrep
+        ? totalH * calcConfig.prepRate
+        : Math.min(calcConfig.thresholdHours, totalH) * calcConfig.baseLowRate +
+          Math.max(0, totalH - calcConfig.thresholdHours) * calcConfig.baseHighRate;
+
+      items.forEach(p => {
+        const hasConf = p.confirmedPearls !== null && p.confirmedPearls !== '' && !isNaN(Number(p.confirmedPearls));
+        const share = totalH > 0 ? (Number(p.hours) || 0) / totalH : 0;
+        map.set(p.id, {
+          pearls: hasConf ? Number(p.confirmedPearls) : weekPearls * share,
+          isConfirmed: hasConf,
+          phase: isPrep ? 'Prep' : 'Base'
+        });
+      });
+    });
+
+    projects.forEach(p => {
+      if (!p.shipDate) {
+        const hasConf = p.confirmedPearls !== null && p.confirmedPearls !== '' && !isNaN(Number(p.confirmedPearls));
+        map.set(p.id, {
+          pearls: hasConf ? Number(p.confirmedPearls) : (Number(p.hours) || 0) * calcConfig.prepRate,
+          isConfirmed: hasConf,
+          phase: 'Draft'
+        });
+      }
+    });
+
+    return map;
+  }
+
+  function daysSince(dateStr) {
+    if (!dateStr) return null;
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const shipped = new Date(y, m - 1, d);
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.max(0, Math.round((today - shipped) / 86400000));
+  }
+
+  function formatDate(dateStr) {
+    if (!dateStr) return 'Not shipped';
+    const [y, m, d] = dateStr.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  function stageClass(stage) {
+    if (stage === 'Finalized') return 'st-finalized';
+    if (stage === 'Under Final Review') return 'st-final';
+    if (stage === 'Under T2 Review') return 'st-t2';
+    if (stage === 'Under T1 Review') return 'st-t1';
+    if (stage === 'Changes Requested') return 'st-changes';
+    return 'st-not-shipped';
+  }
+
+  function parseHoursValue(val) {
+    if (typeof val === 'number') return val;
+    if (!val) return 0;
+    const hm = String(val).match(/(\d+)\s*h(?:\s*(\d+)\s*m)?/i);
+    if (hm) return Number((Number(hm[1]) + Number(hm[2] || 0) / 60).toFixed(2));
+    const num = parseFloat(val);
+    return isNaN(num) ? 0 : num;
+  }
+
+  function parseShipDateValue(val) {
+    if (!val) return '';
+    const str = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+    const months = { Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06', Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12' };
+    const m = str.match(/(?:shipped\s+)?([A-Za-z]{3})\s+(\d{1,2})(?:,?\s*(\d{4}))?/i);
+    if (m) {
+      const k = m[1][0].toUpperCase() + m[1].slice(1, 3).toLowerCase();
+      if (months[k]) return `${m[3] || '2026'}-${months[k]}-${m[2].padStart(2, '0')}`;
+    }
+    return '';
+  }
+
+  function parseStageValue(statusStr, hasShipDate) {
+    const s = String(statusStr || '').toLowerCase();
+    if (s.includes('finalized')) return 'Finalized';
+    if (s.includes('under final review')) return 'Under Final Review';
+    if (s.includes('under t2 review') || s.includes('t2 review')) return 'Under T2 Review';
+    if (s.includes('under t1 review') || s.includes('t1 review') || s.includes('in review')) return 'Under T1 Review';
+    if (s.includes('changes requested')) return 'Changes Requested';
+    if (s.includes('nothing shipped')) return 'Not Shipped';
+    if (s.includes('shipped') || hasShipDate) return 'Under T1 Review';
+    return 'Not Shipped';
+  }
+
+  async function autoSyncFromAtlantis(syncBtn) {
+    const origText = syncBtn.textContent;
+    syncBtn.disabled = true;
+    syncBtn.textContent = '⏳ Syncing...';
+
+    try {
+      let htmlSources = [document];
+      if (!location.pathname.startsWith('/projects')) {
+        const res = await fetch('/projects', { credentials: 'include' });
+        const html = await res.text();
+        htmlSources.push(new DOMParser().parseFromString(html, 'text/html'));
+      }
+
+      const linkMap = new Map();
+      htmlSources.forEach(doc => {
+        doc.querySelectorAll('a[href*="/projects/"]').forEach(a => {
+          const href = a.getAttribute('href') || '';
+          const m = href.match(/\/projects\/(\d+)/);
+          if (m) {
+            const id = Number(m[1]);
+            const title = a.innerText.trim();
+            if (!linkMap.has(id) || title) {
+              linkMap.set(id, { id, title: title || linkMap.get(id)?.title || `Project #${id}`, url: new URL(href, location.origin).href });
+            }
+          }
+        });
+      });
+
+      const stubs = Array.from(linkMap.values());
+      if (stubs.length === 0) {
+        alert('No project links found. Open your /projects or /users/ID page and click Sync again.');
+        return;
+      }
+
+      const fetched = await Promise.all(
+        stubs.map(async proj => {
+          const res = await fetch(proj.url, { credentials: 'include' });
+          const html = await res.text();
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          const fullText = (doc.body.innerText || '').replace(/\s+/g, ' ');
+          const lines = (doc.body.innerText || '').split('\n').map(l => l.trim()).filter(Boolean);
+
+          const timeMatch = fullText.match(/\b(\d+\s*h(?:\s*\d+\s*m)?)\s*logged\b/i);
+          const statusIdx = lines.findIndex(l => /shipped|nothing shipped/i.test(l));
+          let fullStatus = statusIdx !== -1 ? lines[statusIdx] : null;
+          if (fullStatus && fullStatus.endsWith('·') && lines[statusIdx + 1]) {
+            fullStatus = `${fullStatus} ${lines[statusIdx + 1]}`;
+          }
+          const shipDateMatch = fullStatus ? fullStatus.match(/Shipped\s+([A-Za-z]+\s+\d+)/i) : null;
+          const quoteLine = lines.find(l => (l.startsWith('“') && l.endsWith('”')) || (l.startsWith('"') && l.endsWith('"')));
+
+          return {
+            id: proj.id,
+            title: proj.title,
+            hours: parseHoursValue(timeMatch ? timeMatch[1] : 0),
+            shipDate: parseShipDateValue(shipDateMatch ? shipDateMatch[1] : fullStatus),
+            stage: parseStageValue(fullStatus, Boolean(shipDateMatch)),
+            url: proj.url,
+            note: quoteLine ? quoteLine.slice(1, -1) : ''
+          };
+        })
+      );
+
+      fetched.forEach(item => {
+        const existing = projects.find(p => p.id === item.id || p.name.toLowerCase() === item.title.toLowerCase());
+        if (existing) {
+          if (item.hours > 0) existing.hours = item.hours;
+          if (item.shipDate) existing.shipDate = item.shipDate;
+          if (item.stage) existing.stage = item.stage;
+          if (item.url) existing.url = item.url;
+          if (item.note) existing.note = item.note;
+        } else {
+          projects.push({
+            id: item.id,
+            name: item.title,
+            hours: item.hours,
+            confirmedPearls: null,
+            tag: 'CAD',
+            shipDate: item.shipDate,
+            stage: item.stage,
+            url: item.url,
+            desc: '',
+            note: item.note
+          });
+        }
+      });
+
+      persist();
+      renderOverlay();
+      syncBtn.textContent = `✅ Synced ${fetched.length}`;
+      setTimeout(() => { syncBtn.textContent = origText; }, 2200);
+    } catch (err) {
+      alert('Sync failed: ' + err.message);
+      syncBtn.textContent = origText;
+    } finally {
+      syncBtn.disabled = false;
+    }
+  }
+
+  // Build Launcher Button + Modal Overlay
+  const launcher = document.createElement('button');
+  launcher.id = 'atl-tracker-launcher';
+  launcher.textContent = '🛠️ Project & Pearl Tracker';
+  document.body.appendChild(launcher);
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'atl-tracker-backdrop';
+  backdrop.innerHTML = `
+    <div id="atl-tracker-modal">
+      <div class="atl-header">
+        <div>
+          <h2>🔱 Atlantis Project & Pearl Tracker</h2>
+          <p>Auto-syncs with your logged-in Atlantis projects · T1 / T2 / Final review tracking & pearl calculator</p>
+        </div>
+        <div class="atl-actions">
+          <button id="atlSyncBtn" class="atl-primary">🔄 Sync My Projects</button>
+          <button id="atlAddBtn">+ Add Project</button>
+          <button id="atlExportBtn">Export JSON</button>
+          <button id="atlCloseBtn">✕ Back to Queue</button>
+        </div>
+      </div>
+
+      <div id="atlEditorBox" class="atl-editor-box atl-hidden">
+        <strong id="atlEditorTitle">Add / Edit Project</strong>
+        <input type="hidden" id="atlEditId" />
+        <div class="atl-form-grid">
+          <label>Project Name <input type="text" id="atlFName" /></label>
+          <label>Hours Logged <input type="number" id="atlFHours" step="0.01" min="0" /></label>
+          <label>Date Shipped <input type="date" id="atlFShipDate" /></label>
+          <label>Review Stage
+            <select id="atlFStage">
+              <option value="Not Shipped">Not Shipped</option>
+              <option value="Under T1 Review">Under T1 Review</option>
+              <option value="Under T2 Review">Under T2 Review</option>
+              <option value="Under Final Review">Under Final Review</option>
+              <option value="Changes Requested">Changes Requested</option>
+              <option value="Finalized">Finalized</option>
+            </select>
+          </label>
+          <label>Confirmed Pearls (optional) <input type="number" id="atlFConfPearls" step="0.01" placeholder="Auto" /></label>
+          <label>Notes <input type="text" id="atlFNote" /></label>
+        </div>
+        <div style="margin-top:10px; display:flex; gap:8px; justify-content:flex-end;">
+          <button type="button" id="atlCancelEditBtn">Cancel</button>
+          <button type="button" id="atlSaveEditBtn" class="atl-primary">Save</button>
+        </div>
+      </div>
+
+      <div class="atl-stats" id="atlStats"></div>
+
+      <div class="atl-calc-bar">
+        <div>
+          <strong style="color:#f472b6; font-size:0.92rem;">🦪 Auto Pearl Calculator</strong>
+          <div style="font-size:0.78rem; color:#94a3b8;">Base 8w: 2/hr up to 5h/wk, then 8/hr · Prep weeks: 8/hr flat</div>
+        </div>
+        <div class="atl-calc-inputs">
+          <label>Base End <input type="date" id="atlCfgBaseEnd" /></label>
+          <label>Threshold (h) <input type="number" id="atlCfgThreshold" step="0.5" min="0" /></label>
+          <label>Base ≤5h <input type="number" id="atlCfgBaseLow" step="0.5" min="0" /></label>
+          <label>Base >5h <input type="number" id="atlCfgBaseHigh" step="0.5" min="0" /></label>
+          <label>Prep /hr <input type="number" id="atlCfgPrepRate" step="0.5" min="0" /></label>
+        </div>
+      </div>
+
+      <div class="atl-controls">
+        <div class="atl-controls-group">
+          <input type="search" id="atlSearch" placeholder="Search projects..." />
+          <select id="atlStageFilter">
+            <option value="all">All Stages</option>
+            <option value="Under T1 Review">Under T1 Review</option>
+            <option value="Under T2 Review">Under T2 Review</option>
+            <option value="Under Final Review">Under Final Review</option>
+            <option value="Finalized">Finalized</option>
+            <option value="Changes Requested">Changes Requested</option>
+            <option value="Not Shipped">Not Shipped</option>
+          </select>
+          <select id="atlSort">
+            <option value="oldest">Oldest Shipped First</option>
+            <option value="newest">Newest Shipped First</option>
+            <option value="pearls">Most Pearls</option>
+            <option value="hours">Most Hours</option>
+            <option value="stage">Review Stage</option>
+          </select>
+        </div>
+        <div class="atl-controls-group">
+          <button id="atlViewCards" class="active">Cards</button>
+          <button id="atlViewTable">Table</button>
+        </div>
+      </div>
+
+      <div id="atlCardsView" class="atl-grid"></div>
+      <div id="atlTableView" class="atl-table-wrap atl-hidden"></div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  function renderOverlay() {
+    const pearlInfo = computePearlsMap();
+    const shipped = projects.filter(p => p.shipDate);
+    const pending = shipped.filter(p => p.stage !== 'Finalized');
+    const finalized = projects.filter(p => p.stage === 'Finalized');
+    const totalHours = shipped.reduce((s, p) => s + (Number(p.hours) || 0), 0);
+
+    let finPearls = 0, pendPearls = 0, draftPearls = 0;
+    projects.forEach(p => {
+      const val = pearlInfo.get(p.id)?.pearls || 0;
+      if (!p.shipDate) draftPearls += val;
+      else if (p.stage === 'Finalized') finPearls += val;
+      else pendPearls += val;
+    });
+
+    const waitDays = pending.map(p => daysSince(p.shipDate)).filter(d => d !== null);
+    const avgWait = waitDays.length ? Math.round(waitDays.reduce((a, b) => a + b, 0) / waitDays.length) : 0;
+    const maxWait = waitDays.length ? Math.max(...waitDays) : 0;
+
+    document.getElementById('atlStats').innerHTML = `
+      <div class="atl-stat pearl">
+        <div class="atl-stat-lbl">Estimated Shipped Pearls</div>
+        <div class="atl-stat-val" style="color:#f472b6;">🦪 ${(finPearls + pendPearls).toFixed(1)}</div>
+        <div class="atl-stat-sub">${finPearls.toFixed(0)} finalized + ${pendPearls.toFixed(1)} pending (+${draftPearls.toFixed(1)} drafts)</div>
+      </div>
+      <div class="atl-stat">
+        <div class="atl-stat-lbl">Shipped CAD Time</div>
+        <div class="atl-stat-val">${totalHours.toFixed(2)}h</div>
+        <div class="atl-stat-sub">${shipped.length} shipped · ${projects.length - shipped.length} drafts</div>
+      </div>
+      <div class="atl-stat">
+        <div class="atl-stat-lbl">Review Pipeline</div>
+        <div class="atl-stat-val">${pending.length} in queue</div>
+        <div class="atl-stat-sub">${finalized.length} done · ${projects.filter(p => p.stage === 'Under Final Review').length} final · ${projects.filter(p => p.stage === 'Under T2 Review').length} T2 · ${projects.filter(p => p.stage === 'Under T1 Review').length} T1</div>
+      </div>
+      <div class="atl-stat">
+        <div class="atl-stat-lbl">Pending Review Wait</div>
+        <div class="atl-stat-val">${avgWait}d avg</div>
+        <div class="atl-stat-sub">Longest active wait: ${maxWait} days</div>
+      </div>
+    `;
+
+    const q = document.getElementById('atlSearch').value.trim().toLowerCase();
+    const sf = document.getElementById('atlStageFilter').value;
+    const sm = document.getElementById('atlSort').value;
+
+    const list = projects.filter(p => {
+      if (sf !== 'all' && p.stage !== sf) return false;
+      if (q && !`${p.name} ${p.note || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    }).sort((a, b) => {
+      if (sm === 'oldest') return (a.shipDate || '9999').localeCompare(b.shipDate || '9999');
+      if (sm === 'newest') return (b.shipDate || '0000').localeCompare(a.shipDate || '0000');
+      if (sm === 'pearls') return (pearlInfo.get(b.id)?.pearls || 0) - (pearlInfo.get(a.id)?.pearls || 0);
+      if (sm === 'hours') return (b.hours || 0) - (a.hours || 0);
+      if (sm === 'stage') {
+        const order = { 'Under Final Review': 1, 'Under T2 Review': 2, 'Under T1 Review': 3, 'Changes Requested': 4, 'Finalized': 5, 'Not Shipped': 6 };
+        return (order[a.stage] || 9) - (order[b.stage] || 9);
+      }
+      return 0;
+    });
+
+    const cardsEl = document.getElementById('atlCardsView');
+    const tableEl = document.getElementById('atlTableView');
+
+    if (projects.length === 0) {
+      cardsEl.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:28px; color:#94a3b8;">Click <strong>🔄 Sync My Projects</strong> in the top bar to load your Atlantis projects automatically.</div>`;
+      tableEl.innerHTML = '';
+      return;
+    }
+
+    cardsEl.innerHTML = list.map(p => {
+      const days = daysSince(p.shipDate);
+      const pd = pearlInfo.get(p.id) || { pearls: 0, isConfirmed: false, phase: 'Base' };
+      const age = days === null ? 'Not shipped' : days === 0 ? 'Shipped today' : `Shipped ${days}d ago`;
+      const pTxt = p.shipDate ? `🦪 ${pd.isConfirmed ? pd.pearls.toFixed(0) : '~' + pd.pearls.toFixed(1)}` : `🦪 +${pd.pearls.toFixed(1)} est`;
+      return `
+        <div class="atl-card">
+          <div>
+            <div class="atl-card-top">
+              <a class="atl-card-title" href="${esc(p.url || '#')}" target="_blank" rel="noopener">${esc(p.name)}</a>
+              <span class="atl-badge ${stageClass(p.stage)}">${esc(p.stage)}</span>
+            </div>
+            <div class="atl-banner" style="margin-top:10px;">
+              <div>
+                <div style="font-weight:700; color:${p.stage === 'Finalized' ? '#34d399' : days >= 30 ? '#fb923c' : '#fff'};">${age}</div>
+                <div style="font-size:0.76rem; color:#94a3b8;">${formatDate(p.shipDate)} · ${pd.phase}</div>
+              </div>
+              <div style="text-align:right;">
+                <div style="font-weight:700; color:#f472b6;">${pTxt}</div>
+                <div style="font-size:0.76rem; color:#94a3b8;">${Number(p.hours).toFixed(2)}h</div>
+              </div>
+            </div>
+            ${p.note ? `<div style="margin-top:8px; font-size:0.8rem; color:#cbd5e1; font-style:italic;">“${esc(p.note)}”</div>` : ''}
+          </div>
+          <div class="atl-card-actions">
+            <select data-id="${p.id}" class="atl-stage-sel">
+              ${['Not Shipped', 'Under T1 Review', 'Under T2 Review', 'Under Final Review', 'Changes Requested', 'Finalized']
+                .map(s => `<option value="${s}" ${p.stage === s ? 'selected' : ''}>${s}</option>`).join('')}
+            </select>
+            <button data-edit="${p.id}">Edit</button>
+            <button data-del="${p.id}" class="atl-danger">✕</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    tableEl.innerHTML = `
+      <table class="atl-table">
+        <thead><tr><th>Project</th><th>Shipped</th><th>Wait</th><th>Phase</th><th>Hours</th><th>Pearls</th><th>Stage</th></tr></thead>
+        <tbody>
+          ${list.map(p => {
+            const days = daysSince(p.shipDate);
+            const pd = pearlInfo.get(p.id) || { pearls: 0, isConfirmed: false, phase: 'Base' };
+            return `<tr>
+              <td><a class="atl-card-title" style="font-size:0.88rem;" href="${esc(p.url || '#')}" target="_blank" rel="noopener">${esc(p.name)}</a></td>
+              <td>${formatDate(p.shipDate)}</td>
+              <td>${days === null ? '—' : days + 'd'}</td>
+              <td>${pd.phase}</td>
+              <td>${Number(p.hours).toFixed(2)}h</td>
+              <td style="color:#f472b6; font-weight:700;">${p.shipDate ? (pd.isConfirmed ? pd.pearls.toFixed(0) : '~' + pd.pearls.toFixed(1)) : '+' + pd.pearls.toFixed(1)}</td>
+              <td><span class="atl-badge ${stageClass(p.stage)}">${esc(p.stage)}</span></td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  // Bind Config Inputs
+  const cfgEls = {
+    baseEndDate: document.getElementById('atlCfgBaseEnd'),
+    thresholdHours: document.getElementById('atlCfgThreshold'),
+    baseLowRate: document.getElementById('atlCfgBaseLow'),
+    baseHighRate: document.getElementById('atlCfgBaseHigh'),
+    prepRate: document.getElementById('atlCfgPrepRate')
+  };
+  cfgEls.baseEndDate.value = calcConfig.baseEndDate;
+  cfgEls.thresholdHours.value = calcConfig.thresholdHours;
+  cfgEls.baseLowRate.value = calcConfig.baseLowRate;
+  cfgEls.baseHighRate.value = calcConfig.baseHighRate;
+  cfgEls.prepRate.value = calcConfig.prepRate;
+
+  Object.values(cfgEls).forEach(el => {
+    el.addEventListener('change', () => {
+      calcConfig = {
+        baseEndDate: cfgEls.baseEndDate.value || DEFAULT_CONFIG.baseEndDate,
+        thresholdHours: parseFloat(cfgEls.thresholdHours.value) || 0,
+        baseLowRate: parseFloat(cfgEls.baseLowRate.value) || 0,
+        baseHighRate: parseFloat(cfgEls.baseHighRate.value) || 0,
+        prepRate: parseFloat(cfgEls.prepRate.value) || 0
+      };
+      persistConfig();
+      renderOverlay();
+    });
+  });
+
+  // Open / Close
+  launcher.addEventListener('click', () => {
+    backdrop.classList.add('open');
+    renderOverlay();
+  });
+  document.getElementById('atlCloseBtn').addEventListener('click', () => backdrop.classList.remove('open'));
+  backdrop.addEventListener('click', e => { if (e.target === backdrop) backdrop.classList.remove('open'); });
+
+  // Sync & Export
+  document.getElementById('atlSyncBtn').addEventListener('click', e => autoSyncFromAtlantis(e.currentTarget));
+  document.getElementById('atlExportBtn').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(projects, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `atlantis-tracker-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+  });
+
+  // Editor
+  const editorBox = document.getElementById('atlEditorBox');
+  function openEditor(proj) {
+    document.getElementById('atlEditId').value = proj ? proj.id : '';
+    document.getElementById('atlFName').value = proj ? proj.name : '';
+    document.getElementById('atlFHours').value = proj ? proj.hours : 0;
+    document.getElementById('atlFShipDate').value = proj ? (proj.shipDate || '') : '';
+    document.getElementById('atlFStage').value = proj ? proj.stage : 'Not Shipped';
+    document.getElementById('atlFConfPearls').value = proj && proj.confirmedPearls !== null ? proj.confirmedPearls : '';
+    document.getElementById('atlFNote').value = proj ? (proj.note || '') : '';
+    editorBox.classList.remove('atl-hidden');
+  }
+
+  document.getElementById('atlAddBtn').addEventListener('click', () => openEditor(null));
+  document.getElementById('atlCancelEditBtn').addEventListener('click', () => editorBox.classList.add('atl-hidden'));
+  document.getElementById('atlSaveEditBtn').addEventListener('click', () => {
+    const editId = document.getElementById('atlEditId').value;
+    const rawConf = document.getElementById('atlFConfPearls').value.trim();
+    const item = {
+      id: editId ? Number(editId) : Date.now(),
+      name: document.getElementById('atlFName').value.trim() || 'Untitled',
+      hours: parseFloat(document.getElementById('atlFHours').value) || 0,
+      shipDate: document.getElementById('atlFShipDate').value,
+      stage: document.getElementById('atlFStage').value,
+      confirmedPearls: rawConf === '' ? null : parseFloat(rawConf),
+      note: document.getElementById('atlFNote').value.trim(),
+      url: editId ? (projects.find(p => p.id === Number(editId))?.url || '') : ''
+    };
+    if (editId) {
+      const idx = projects.findIndex(p => p.id === Number(editId));
+      if (idx !== -1) projects[idx] = { ...projects[idx], ...item };
+    } else {
+      projects.push(item);
+    }
+    persist();
+    editorBox.classList.add('atl-hidden');
+    renderOverlay();
+  });
+
+  // Filters & Views
+  document.getElementById('atlSearch').addEventListener('input', renderOverlay);
+  document.getElementById('atlStageFilter').addEventListener('change', renderOverlay);
+  document.getElementById('atlSort').addEventListener('change', renderOverlay);
+  document.getElementById('atlViewCards').addEventListener('click', () => {
+    currentView = 'cards';
+    document.getElementById('atlCardsView').classList.remove('atl-hidden');
+    document.getElementById('atlTableView').classList.add('atl-hidden');
+    document.getElementById('atlViewCards').classList.add('active');
+    document.getElementById('atlViewTable').classList.remove('active');
+  });
+  document.getElementById('atlViewTable').addEventListener('click', () => {
+    currentView = 'table';
+    document.getElementById('atlCardsView').classList.add('atl-hidden');
+    document.getElementById('atlTableView').classList.remove('atl-hidden');
+    document.getElementById('atlViewCards').classList.remove('active');
+    document.getElementById('atlViewTable').classList.add('active');
+  });
+
+  // Delegated Card Actions
+  document.getElementById('atlCardsView').addEventListener('change', e => {
+    if (e.target.classList.contains('atl-stage-sel')) {
+      const p = projects.find(x => x.id === Number(e.target.dataset.id));
+      if (p) {
+        p.stage = e.target.value;
+        persist();
+        renderOverlay();
+      }
+    }
+  });
+  document.getElementById('atlCardsView').addEventListener('click', e => {
+    if (e.target.dataset.edit) {
+      const p = projects.find(x => x.id === Number(e.target.dataset.edit));
+      if (p) openEditor(p);
+    }
+    if (e.target.dataset.del) {
+      projects = projects.filter(x => x.id !== Number(e.target.dataset.del));
+      persist();
+      renderOverlay();
+    }
+  });
+})();
