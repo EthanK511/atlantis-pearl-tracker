@@ -1,16 +1,15 @@
-// ==UserScript==
-// @name         Atlantis Project & Pearl Tracker
-// @namespace    https://atlantis.hackclub.com/
-// @version      2.0
-// @description  Adds a top-right Project & Pearl Tracker overlay with T1/T2/Final detection and auto-sync to Atlantis
-// @match        https://atlantis.hackclub.com/*
-// @grant        GM_getValue
-// @grant        GM_setValue
-// @grant        GM_addStyle
-// @downloadURL https://update.greasyfork.org/scripts/609826/Atlantis%20Project%20%20Pearl%20Tracker.user.js
-// @updateURL https://update.greasyfork.org/scripts/609826/Atlantis%20Project%20%20Pearl%20Tracker.meta.js
-// ==/UserScript==
-
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1120">
+  <meta name="description" content="A local project and pearl tracker for Atlantis.">
+  <link rel="icon" href="data:,">
+  <title>Atlantis Project &amp; Pearl Tracker</title>
+</head>
+<body>
+<script>
 (function () {
   'use strict';
 
@@ -25,19 +24,20 @@
     prepRate: 8
   };
 
-  let projects = JSON.parse(GM_getValue(STORAGE_KEY, '[]'));
-  let calcConfig = { ...DEFAULT_CONFIG, ...JSON.parse(GM_getValue(CONFIG_KEY, '{}')) };
+  let projects = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+  let calcConfig = { ...DEFAULT_CONFIG, ...JSON.parse(localStorage.getItem(CONFIG_KEY) || '{}') };
   let currentView = 'cards';
 
   function persist() {
-    GM_setValue(STORAGE_KEY, JSON.stringify(projects));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(projects));
   }
 
   function persistConfig() {
-    GM_setValue(CONFIG_KEY, JSON.stringify(calcConfig));
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(calcConfig));
   }
 
-  GM_addStyle(`
+  const trackerStyle = document.createElement('style');
+  trackerStyle.textContent = `
     #atl-tracker-launcher {
       position: fixed;
       top: 14px;
@@ -334,7 +334,8 @@
     .atl-hidden {
       display: none !important;
     }
-  `);
+  `;
+  document.head.appendChild(trackerStyle);
 
   function esc(str) {
     return String(str || '')
@@ -419,139 +420,6 @@
     return 'st-not-shipped';
   }
 
-  function parseHoursValue(val) {
-    if (typeof val === 'number') return val;
-    if (!val) return 0;
-    const hm = String(val).match(/(\d+)\s*h(?:\s*(\d+)\s*m)?/i);
-    if (hm) return Number((Number(hm[1]) + Number(hm[2] || 0) / 60).toFixed(2));
-    const num = parseFloat(val);
-    return isNaN(num) ? 0 : num;
-  }
-
-  function parseShipDateValue(val) {
-    if (!val) return '';
-    const str = String(val).trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-    const months = { Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06', Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12' };
-    const m = str.match(/(?:shipped\s+)?([A-Za-z]{3})\s+(\d{1,2})(?:,?\s*(\d{4}))?/i);
-    if (m) {
-      const k = m[1][0].toUpperCase() + m[1].slice(1, 3).toLowerCase();
-      if (months[k]) return `${m[3] || '2026'}-${months[k]}-${m[2].padStart(2, '0')}`;
-    }
-    return '';
-  }
-
-  function parseStageValue(statusStr, hasShipDate) {
-    const s = String(statusStr || '').toLowerCase();
-    if (s.includes('finalized')) return 'Finalized';
-    if (s.includes('under final review')) return 'Under Final Review';
-    if (s.includes('under t2 review') || s.includes('t2 review')) return 'Under T2 Review';
-    if (s.includes('under t1 review') || s.includes('t1 review') || s.includes('in review')) return 'Under T1 Review';
-    if (s.includes('changes requested')) return 'Changes Requested';
-    if (s.includes('nothing shipped')) return 'Not Shipped';
-    if (s.includes('shipped') || hasShipDate) return 'Under T1 Review';
-    return 'Not Shipped';
-  }
-
-  async function autoSyncFromAtlantis(syncBtn) {
-    const origText = syncBtn.textContent;
-    syncBtn.disabled = true;
-    syncBtn.textContent = '⏳ Syncing...';
-
-    try {
-      let htmlSources = [document];
-      if (!location.pathname.startsWith('/projects')) {
-        const res = await fetch('/projects', { credentials: 'include' });
-        const html = await res.text();
-        htmlSources.push(new DOMParser().parseFromString(html, 'text/html'));
-      }
-
-      const linkMap = new Map();
-      htmlSources.forEach(doc => {
-        doc.querySelectorAll('a[href*="/projects/"]').forEach(a => {
-          const href = a.getAttribute('href') || '';
-          const m = href.match(/\/projects\/(\d+)/);
-          if (m) {
-            const id = Number(m[1]);
-            const title = a.innerText.trim();
-            if (!linkMap.has(id) || title) {
-              linkMap.set(id, { id, title: title || linkMap.get(id)?.title || `Project #${id}`, url: new URL(href, location.origin).href });
-            }
-          }
-        });
-      });
-
-      const stubs = Array.from(linkMap.values());
-      if (stubs.length === 0) {
-        alert('No project links found. Open your /projects or /users/ID page and click Sync again.');
-        return;
-      }
-
-      const fetched = await Promise.all(
-        stubs.map(async proj => {
-          const res = await fetch(proj.url, { credentials: 'include' });
-          const html = await res.text();
-          const doc = new DOMParser().parseFromString(html, 'text/html');
-          const fullText = (doc.body.innerText || '').replace(/\s+/g, ' ');
-          const lines = (doc.body.innerText || '').split('\n').map(l => l.trim()).filter(Boolean);
-
-          const timeMatch = fullText.match(/\b(\d+\s*h(?:\s*\d+\s*m)?)\s*logged\b/i);
-          const statusIdx = lines.findIndex(l => /shipped|nothing shipped/i.test(l));
-          let fullStatus = statusIdx !== -1 ? lines[statusIdx] : null;
-          if (fullStatus && fullStatus.endsWith('·') && lines[statusIdx + 1]) {
-            fullStatus = `${fullStatus} ${lines[statusIdx + 1]}`;
-          }
-          const shipDateMatch = fullStatus ? fullStatus.match(/Shipped\s+([A-Za-z]+\s+\d+)/i) : null;
-          const quoteLine = lines.find(l => (l.startsWith('“') && l.endsWith('”')) || (l.startsWith('"') && l.endsWith('"')));
-
-          return {
-            id: proj.id,
-            title: proj.title,
-            hours: parseHoursValue(timeMatch ? timeMatch[1] : 0),
-            shipDate: parseShipDateValue(shipDateMatch ? shipDateMatch[1] : fullStatus),
-            stage: parseStageValue(fullStatus, Boolean(shipDateMatch)),
-            url: proj.url,
-            note: quoteLine ? quoteLine.slice(1, -1) : ''
-          };
-        })
-      );
-
-      fetched.forEach(item => {
-        const existing = projects.find(p => p.id === item.id || p.name.toLowerCase() === item.title.toLowerCase());
-        if (existing) {
-          if (item.hours > 0) existing.hours = item.hours;
-          if (item.shipDate) existing.shipDate = item.shipDate;
-          if (item.stage) existing.stage = item.stage;
-          if (item.url) existing.url = item.url;
-          if (item.note) existing.note = item.note;
-        } else {
-          projects.push({
-            id: item.id,
-            name: item.title,
-            hours: item.hours,
-            confirmedPearls: null,
-            tag: 'CAD',
-            shipDate: item.shipDate,
-            stage: item.stage,
-            url: item.url,
-            desc: '',
-            note: item.note
-          });
-        }
-      });
-
-      persist();
-      renderOverlay();
-      syncBtn.textContent = `✅ Synced ${fetched.length}`;
-      setTimeout(() => { syncBtn.textContent = origText; }, 2200);
-    } catch (err) {
-      alert('Sync failed: ' + err.message);
-      syncBtn.textContent = origText;
-    } finally {
-      syncBtn.disabled = false;
-    }
-  }
-
   // Build Launcher Button + Modal Overlay
   const launcher = document.createElement('button');
   launcher.id = 'atl-tracker-launcher';
@@ -565,10 +433,11 @@
       <div class="atl-header">
         <div>
           <h2>🔱 Atlantis Project & Pearl Tracker</h2>
-          <p>Auto-syncs with your logged-in Atlantis projects · T1 / T2 / Final review tracking & pearl calculator</p>
+          <p>Projects stay in this browser · import a tracker JSON export to move existing data</p>
         </div>
         <div class="atl-actions">
-          <button id="atlSyncBtn" class="atl-primary">🔄 Sync My Projects</button>
+          <button id="atlImportBtn" class="atl-primary">Import JSON</button>
+          <input type="file" id="atlImportFile" accept="application/json,.json" class="atl-hidden">
           <button id="atlAddBtn">+ Add Project</button>
           <button id="atlExportBtn">Export JSON</button>
           <button id="atlCloseBtn">✕ Back to Queue</button>
@@ -715,7 +584,7 @@
     const tableEl = document.getElementById('atlTableView');
 
     if (projects.length === 0) {
-      cardsEl.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:28px; color:#94a3b8;">Click <strong>🔄 Sync My Projects</strong> in the top bar to load your Atlantis projects automatically.</div>`;
+      cardsEl.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:28px; color:#94a3b8;">Import a tracker JSON export or click <strong>+ Add Project</strong> to get started.</div>`;
       tableEl.innerHTML = '';
       return;
     }
@@ -814,8 +683,57 @@
   document.getElementById('atlCloseBtn').addEventListener('click', () => backdrop.classList.remove('open'));
   backdrop.addEventListener('click', e => { if (e.target === backdrop) backdrop.classList.remove('open'); });
 
-  // Sync & Export
-  document.getElementById('atlSyncBtn').addEventListener('click', e => autoSyncFromAtlantis(e.currentTarget));
+  // Import & Export
+  const importFile = document.getElementById('atlImportFile');
+  document.getElementById('atlImportBtn').addEventListener('click', () => importFile.click());
+  importFile.addEventListener('change', async () => {
+    const file = importFile.files[0];
+    if (!file) return;
+
+    try {
+      const imported = JSON.parse(await file.text());
+      const rows = Array.isArray(imported) ? imported : imported.projects;
+      if (!Array.isArray(rows) || !rows.every(p => p && typeof p === 'object' && typeof p.name === 'string')) {
+        throw new Error('Expected a tracker JSON file containing an array of named projects.');
+      }
+
+      if (projects.length && !confirm(`Replace your ${projects.length} current projects with ${rows.length} imported projects?`)) {
+        return;
+      }
+
+      const stages = ['Not Shipped', 'Under T1 Review', 'Under T2 Review', 'Under Final Review', 'Changes Requested', 'Finalized'];
+      projects = rows.map((p, index) => {
+        const id = Number(p.id);
+        const hours = Number(p.hours);
+        const confirmedPearls = p.confirmedPearls === null || p.confirmedPearls === ''
+          ? null
+          : Number(p.confirmedPearls);
+        let url = '';
+        if (typeof p.url === 'string' && /^https:\/\/atlantis\.hackclub\.com(?:[/:?#]|$)/i.test(p.url)) {
+          const parsedUrl = new URL(p.url);
+          if (parsedUrl.hostname === 'atlantis.hackclub.com') url = parsedUrl.href;
+        }
+        return {
+          ...p,
+          id: Number.isFinite(id) ? id : Date.now() + index,
+          name: p.name,
+          hours: Number.isFinite(hours) && hours >= 0 ? hours : 0,
+          confirmedPearls: Number.isFinite(confirmedPearls) ? confirmedPearls : null,
+          shipDate: typeof p.shipDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.shipDate) ? p.shipDate : '',
+          stage: stages.includes(p.stage) ? p.stage : 'Not Shipped',
+          note: typeof p.note === 'string' ? p.note : '',
+          url
+        };
+      });
+      persist();
+      renderOverlay();
+      alert(`Imported ${projects.length} projects.`);
+    } catch (err) {
+      alert(`Import failed: ${err.message}`);
+    } finally {
+      importFile.value = '';
+    }
+  });
   document.getElementById('atlExportBtn').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(projects, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -905,3 +823,6 @@
     }
   });
 })();
+</script>
+</body>
+</html>
